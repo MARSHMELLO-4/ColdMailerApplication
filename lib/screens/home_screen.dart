@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/contact.dart';
 import '../models/resume_record.dart';
 import '../services/app_config.dart';
+import '../services/compose_tools.dart';
 import '../services/email_parser.dart';
 import '../services/supabase_repository.dart';
 
@@ -35,6 +36,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _sending = false;
   bool _uploading = false;
   int _selectedIndex = 0;
+  bool _dueOnly = false;
 
   ParsedEmails get _parsedEmails =>
       EmailParser.parse(_recipientsController.text);
@@ -225,6 +227,176 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _applyTemplate({
+    MailTemplate? template,
+    String? recipient,
+  }) async {
+    final result = await showDialog<_TemplateDraft>(
+      context: context,
+      builder: (_) => _TemplateDialog(
+        initialTemplate: template ?? recruitingTemplates.first,
+      ),
+    );
+    if (!mounted || result == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Replace current draft?'),
+        content: Text(
+          recipient == null
+              ? 'This replaces the subject and body. Recipients and resume stay selected.'
+              : 'This replaces the subject, body, and recipients with a follow-up for $recipient.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Apply template'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    _subjectController.text = result.template.fill(
+      result.template.subject,
+      role: result.role,
+      company: result.company,
+    );
+    _bodyController.text = result.template.fill(
+      result.template.body,
+      role: result.role,
+      company: result.company,
+    );
+    if (recipient != null) _recipientsController.text = recipient;
+    setState(() => _selectedIndex = 0);
+    _showSnack(
+      'Template applied. Review the bracketed details before sending.',
+    );
+  }
+
+  Future<void> _previewEmail() async {
+    final recipients = _parsedEmails.valid;
+    if (recipients.isEmpty) return;
+    var selected = recipients.first;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Email preview'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    initialValue: selected,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Preview recipient',
+                    ),
+                    items: recipients
+                        .map(
+                          (email) => DropdownMenuItem(
+                            value: email,
+                            child: Text(email, overflow: TextOverflow.ellipsis),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) update(() => selected = value);
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    personalizePreview(_subjectController.text, selected),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    personalizePreview(_bodyController.text, selected),
+                  ),
+                  const SizedBox(height: 16),
+                  Text('Attachment: ${_selectedResume?.fileName ?? 'None'}'),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _extractRecipients() async {
+    var extracted = <String>[];
+    final result = await showDialog<List<String>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Extract email addresses'),
+          scrollable: true,
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  minLines: 4,
+                  maxLines: 8,
+                  decoration: const InputDecoration(
+                    labelText: 'Paste text containing email addresses',
+                    alignLabelWithHint: true,
+                  ),
+                  onChanged: (value) =>
+                      update(() => extracted = EmailParser.extract(value)),
+                ),
+                const SizedBox(height: 12),
+                Text('${extracted.length} unique addresses found'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: extracted.isEmpty
+                  ? null
+                  : () => Navigator.pop(context, extracted),
+              child: const Text('Add recipients'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    final existing = _parsedEmails.valid.toSet();
+    final additions = result
+        .where((email) => !existing.contains(email))
+        .toList();
+    if (additions.isNotEmpty) {
+      final current = _recipientsController.text.trim();
+      _recipientsController.text = [
+        if (current.isNotEmpty) current,
+        ...additions,
+      ].join('\n');
+    }
+    _showSnack('Added ${additions.length} new recipients.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -291,6 +463,12 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: () => _applyTemplate(),
+            icon: const Icon(Icons.auto_awesome_outlined),
+            label: const Text('Use recruiting template'),
+          ),
+          const SizedBox(height: 16),
           _Section(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -325,7 +503,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (_resumes.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
-                    value: _selectedResume?.id,
+                    key: ValueKey(_selectedResume?.id),
+                    initialValue: _selectedResume?.id,
                     decoration: const InputDecoration(
                       labelText: 'Attached resume',
                       prefixIcon: Icon(Icons.attach_file),
@@ -366,6 +545,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   : null,
             ),
           ),
+          TextButton.icon(
+            onPressed: _extractRecipients,
+            icon: const Icon(Icons.content_paste_search),
+            label: const Text('Extract emails from pasted text'),
+          ),
           const SizedBox(height: 12),
           _RecipientSummary(parsed: parsed),
           const SizedBox(height: 16),
@@ -390,6 +574,12 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const SizedBox(height: 20),
+          OutlinedButton.icon(
+            onPressed: parsed.hasValidEntries ? _previewEmail : null,
+            icon: const Icon(Icons.visibility_outlined),
+            label: const Text('Preview personalized email'),
+          ),
+          const SizedBox(height: 8),
           FilledButton.icon(
             onPressed: _canSend ? _sendEmails : null,
             icon: _sending
@@ -463,14 +653,16 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final query = _contactSearchController.text.trim().toLowerCase();
-    final filteredContacts = query.isEmpty
-        ? _contacts
-        : _contacts.where((contact) {
-            final emailMatch = contact.email.toLowerCase().contains(query);
-            final subjectMatch =
-                contact.lastSubject?.toLowerCase().contains(query) ?? false;
-            return emailMatch || subjectMatch;
-          }).toList();
+    final filteredContacts = _contacts.where((contact) {
+      if (_dueOnly && !isFollowUpDue(contact.lastContactedAt, DateTime.now())) {
+        return false;
+      }
+      if (query.isEmpty) return true;
+      final emailMatch = contact.email.toLowerCase().contains(query);
+      final subjectMatch =
+          contact.lastSubject?.toLowerCase().contains(query) ?? false;
+      return emailMatch || subjectMatch;
+    }).toList();
 
     return RefreshIndicator(
       onRefresh: _loadData,
@@ -495,18 +687,24 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             const SizedBox(height: 12),
+            FilterChip(
+              label: const Text('Follow up after 7 days'),
+              selected: _dueOnly,
+              onSelected: (value) => setState(() => _dueOnly = value),
+            ),
+            const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    query.isEmpty
+                    query.isEmpty && !_dueOnly
                         ? 'Total Contacts: $_contactsCount'
                         : 'Showing ${filteredContacts.length} of $_contactsCount contacts',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                   if (_loading)
                     const SizedBox.square(
@@ -537,11 +735,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'No contacts matching "$query"',
+                      _dueOnly
+                          ? 'No contacts match the follow-up filter.'
+                          : 'No contacts matching "$query"',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
@@ -560,9 +759,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   title: Text(contact.email),
                   subtitle: Text(_contactSubtitle(contact)),
-                  trailing: Chip(
-                    avatar: const Icon(Icons.mail_outline, size: 16),
-                    label: Text(contact.totalSent.toString()),
+                  trailing: IconButton(
+                    tooltip: 'Draft follow-up',
+                    icon: const Icon(Icons.reply),
+                    onPressed: () => _applyTemplate(
+                      template: recruitingTemplates.last,
+                      recipient: contact.email,
+                    ),
                   ),
                 ),
               ),
@@ -592,6 +795,94 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return null;
+  }
+}
+
+class _TemplateDraft {
+  const _TemplateDraft(this.template, this.role, this.company);
+  final MailTemplate template;
+  final String role;
+  final String company;
+}
+
+class _TemplateDialog extends StatefulWidget {
+  const _TemplateDialog({required this.initialTemplate});
+  final MailTemplate initialTemplate;
+
+  @override
+  State<_TemplateDialog> createState() => _TemplateDialogState();
+}
+
+class _TemplateDialogState extends State<_TemplateDialog> {
+  late MailTemplate _template = widget.initialTemplate;
+  String _role = '';
+  String _company = '';
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Recruiting template'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DropdownButtonFormField<MailTemplate>(
+                initialValue: _template,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Template'),
+                items: recruitingTemplates
+                    .map(
+                      (item) =>
+                          DropdownMenuItem(value: item, child: Text(item.name)),
+                    )
+                    .toList(),
+                onChanged: (value) {
+                  if (value != null) setState(() => _template = value);
+                },
+              ),
+              const SizedBox(height: 8),
+              Text(_template.description),
+              const SizedBox(height: 16),
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: 'Role',
+                  hintText: 'Software Engineer',
+                ),
+                onChanged: (value) => setState(() => _role = value),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: 'Company',
+                  hintText: 'Company name',
+                ),
+                onChanged: (value) => setState(() => _company = value),
+              ),
+              const SizedBox(height: 12),
+              const Text('You can edit the skills and signature in the draft.'),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _role.trim().isEmpty || _company.trim().isEmpty
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  _TemplateDraft(_template, _role, _company),
+                ),
+          child: const Text('Continue'),
+        ),
+      ],
+    );
   }
 }
 

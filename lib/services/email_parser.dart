@@ -21,6 +21,17 @@ class EmailParser {
     caseSensitive: false,
   );
 
+  /// Extract addresses from copied text such as recruiter signatures.
+  static List<String> extract(String input) {
+    final pattern = RegExp(
+      r'[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}',
+      caseSensitive: false,
+    );
+    return parse(
+      pattern.allMatches(input).map((match) => match.group(0)!).join(' '),
+    ).valid;
+  }
+
   static ParsedEmails parse(String input) {
     final tokens = input
         .split(RegExp(r'[\s,;]+'))

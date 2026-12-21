@@ -13,6 +13,11 @@ A Flutter mobile app for sending cold emails with a selected resume attachment, 
 
 ## Features
 
+- Choose a job application, recruiter introduction, or follow-up template and fill in the role and company. Edit the remaining bracketed details before sending.
+- Extract unique email addresses from pasted text and add them to the recipient list.
+- Preview personalized subjects and bodies for individual recipients.
+- Filter contacts last contacted at least seven calendar days ago and draft a follow-up from a contact card.
+
 - Upload PDF, DOC, or DOCX resumes to Supabase Storage.
 - Compose a reusable email subject and body.
 - Paste multiple recipient emails separated by commas, semicolons, spaces, or new lines.
